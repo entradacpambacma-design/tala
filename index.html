@@ -72,6 +72,8 @@ audio{width:100%;margin:8px 0}
 .hidden{display:none!important}
 .switch{display:flex;align-items:center;gap:10px;font-weight:400;margin:12px 0}
 .switch input{width:22px;height:22px}
+.big{font-size:21px;font-weight:700;line-height:1.35;text-wrap:balance}
+.trmic{touch-action:none;user-select:none;-webkit-user-select:none}
 </style>
 </head>
 <body>
@@ -98,7 +100,7 @@ const parseTs = t => String(t||'').split(':').map(Number).reduce((a, b) => a*60 
 function toast(msg, ms = 2600){ const t = $('#toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(toast.h); toast.h = setTimeout(() => t.style.display = 'none', ms); }
 
 /* ---------- settings ---------- */
-const DEF = {key:'', model:'gemini-2.5-flash', lang:'same', type:'meeting', auto:true, dictLang:'fil-PH', models:[]};
+const DEF = {key:'', model:'gemini-2.5-flash', lang:'same', type:'meeting', auto:true, dictLang:'fil-PH', models:[], trFrom:'hil', trTo:'tl'};
 let S = {...DEF};
 try { S = {...DEF, ...JSON.parse(localStorage.getItem('tala-settings') || '{}')}; } catch {}
 const saveS = () => { try { localStorage.setItem('tala-settings', JSON.stringify(S)); } catch {} };
@@ -128,8 +130,12 @@ const chunkRange = id => IDBKeyRange.bound(id + ':', id + ':￿');
 /* ---------- state ---------- */
 let view = 'home', curId = null, tab = 'notes', search = '';
 let R = null; // active recording / dictation session
+let TR = {stream:null, rec:null, parts:[], active:false}; // translator mic state
 
-async function go(v, id){ view = v; curId = id ?? null; if (v === 'note') tab = 'notes'; await render(); scrollTo(0, 0); }
+async function go(v, id){
+  if (view === 'translate' && v !== 'translate') { try { TR.stream?.getTracks().forEach(t => t.stop()); } catch {} TR.stream = null; TR.active = false; }
+  view = v; curId = id ?? null; if (v === 'note') tab = 'notes'; await render(); scrollTo(0, 0);
+}
 $('#home-link').onclick = () => !R && go('home');
 $('#settings-btn').onclick = () => !R && go('settings');
 
@@ -139,6 +145,7 @@ async function render(){
   if (view === 'settings') return renderSettings();
   if (view === 'rec') return renderRec();
   if (view === 'note') return renderNote();
+  if (view === 'translate') return renderTranslate();
 }
 
 async function renderHome(){
@@ -154,6 +161,7 @@ async function renderHome(){
         <button id="up-btn">⤒ Mag-upload ng audio</button>
         <button id="dict-btn">✎ Dictation / I-paste ang text</button>
       </div>
+      <button id="tr-btn" style="margin-top:4px">🌐 Translator (Hiligaynon ⇄ Tagalog/English)</button>
     </div>
     <h3>Mga notes (${notes.length})</h3>
     ${notes.length > 4 ? `<input id="search" placeholder="Hanapin sa notes…" value="${esc(search)}">` : ''}
@@ -167,6 +175,7 @@ async function renderHome(){
   $('#rec-start').onclick = startRec;
   $('#up-btn').onclick = () => $('#file-in').click();
   $('#dict-btn').onclick = newTextNote;
+  $('#tr-btn').onclick = () => go('translate');
   $('#search')?.addEventListener('input', e => { search = e.target.value; clearTimeout(renderHome.h); renderHome.h = setTimeout(async () => { await renderHome(); const s = $('#search'); s.focus(); s.setSelectionRange(s.value.length, s.value.length); }, 250); });
   app.querySelectorAll('.list a[data-id]').forEach(a => a.onclick = e => { e.preventDefault(); go('note', a.dataset.id); });
 }
@@ -515,6 +524,129 @@ function parseResult({text, finish}){
   }
   for (const k of ['transcript','key_points','decisions','action_items','open_questions']) j[k] ||= [];
   return j;
+}
+
+/* ---------- translator ---------- */
+const LANGS = [['auto','Awtomatikong tukuyin'], ['hil','Hiligaynon / Ilonggo'], ['tl','Tagalog / Filipino'], ['en','English'], ['ceb','Cebuano / Bisaya']];
+const TLANGS = LANGS.filter(l => l[0] !== 'auto');
+const trLangName = c => (LANGS.find(l => l[0] === c) || [, c])[1];
+const TR_SCHEMA = {type:'OBJECT', properties:{detected_language:{type:'STRING'}, original_text:{type:'STRING'}, translation:{type:'STRING'}},
+  required:['detected_language','original_text','translation'], propertyOrdering:['detected_language','original_text','translation']};
+const trPromptAudio = toName => `You are an expert interpreter for Philippine languages, especially Hiligaynon/Ilonggo, Cebuano, Tagalog/Filipino and English.
+Listen to this short audio clip. 1) Transcribe exactly what is said, in its original language and spelling. 2) Name the language spoken (e.g. "Hiligaynon", "Cebuano", "Tagalog", "English"). 3) Translate the meaning naturally and accurately into ${toName}, phrased the way a traveler would say it to a local person. Keep names, places, numbers and prices unchanged. If a word is unclear, give your best guess from context — never leave it blank.`;
+const trPromptText = (text, fromName, toName) => `Translate the following ${fromName} text into natural, accurate ${toName}, phrased the way a traveler would say it to a local person in Iloilo, Philippines. Keep names, places, numbers and prices unchanged. Reply with ONLY the translation, no notes, no quotes.\n\nTEXT:\n"""\n${text}\n"""`;
+
+let TRH = []; try { TRH = JSON.parse(localStorage.getItem('tala-trhist') || '[]'); } catch {}
+const saveTrh = () => { try { localStorage.setItem('tala-trhist', JSON.stringify(TRH.slice(-200))); } catch {} };
+function addTrHist(x){ TRH.push({...x, id:uid(), time:Date.now()}); saveTrh(); renderTranslate(); }
+
+let VOICES = [];
+function loadVoices(){ try { VOICES = speechSynthesis.getVoices() || []; } catch {} }
+if ('speechSynthesis' in window) { loadVoices(); speechSynthesis.onvoiceschanged = loadVoices; }
+function speak(text, code){
+  if (!('speechSynthesis' in window)) return toast('Hindi supported ng browser na ito ang pagsasalita. Basahin na lang ang salin.');
+  const pref = ({hil:'fil', tl:'fil', en:'en', ceb:'fil'})[code] || 'en';
+  const v = VOICES.find(v => v.lang.toLowerCase().startsWith(pref)) || VOICES.find(v => v.lang.toLowerCase().startsWith('en'));
+  const u = new SpeechSynthesisUtterance(text); if (v) u.voice = v; u.lang = v ? v.lang : pref + '-PH';
+  try { speechSynthesis.cancel(); speechSynthesis.speak(u); } catch { toast('Hindi mabasa nang malakas sa device na ito.'); }
+}
+
+function renderTranslate(){
+  const hist = TRH.slice().reverse();
+  app.innerHTML = `
+    <button class="ghost" id="back">← Bumalik</button>
+    <h2>🌐 Translator</h2>
+    <p class="mut">Para sa pakikipag-usap sa Hiligaynon/Ilonggo speaker, hal. sa Iloilo. Hawakan ang mic habang nagsasalita ang kausap mo, bitawan kapag tapos. Pwede ring mag-type.</p>
+    <div class="row">
+      <select id="tr-from" class="grow">${LANGS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>
+      <button class="ghost" id="tr-swap" aria-label="Ipalit ang direksyon">⇄</button>
+      <select id="tr-to" class="grow">${TLANGS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>
+    </div>
+    <div class="hero">
+      <button class="recbtn trmic" id="tr-mic" aria-label="Hawakan habang nagsasalita">🎙<br>Hawakan,<br>magsalita</button>
+      <div class="mut" id="tr-state">Hawakan ang button habang may nagsasalita</div>
+    </div>
+    <label for="tr-text">O mag-type na lang</label>
+    <textarea id="tr-text" style="min-height:70px" placeholder="I-type dito ang gustong isalin…"></textarea>
+    <button class="pri" id="tr-go" style="margin-top:8px;width:100%">Isalin</button>
+    <h3>Kasaysayan ng pag-uusap</h3>
+    <div id="tr-hist">${hist.length ? hist.map(x => `
+      <div class="card">
+        <div class="mut">${esc(x.fromLabel)} → ${esc(trLangName(x.toCode))}</div>
+        <p class="big">${esc(x.translation)}</p>
+        ${x.original ? `<p class="mut note">${esc(x.original)}</p>` : ''}
+        <button class="tr-speak" data-i="${esc(x.id)}">🔊 Basahin nang malakas</button>
+      </div>`).join('') : '<p class="mut">Wala pa. Simulan ang pakikipag-usap sa itaas.</p>'}</div>
+    ${TRH.length ? `<div class="row" style="margin-top:10px"><button id="tr-save">💾 I-save bilang note</button><button class="ghost" id="tr-clear" style="color:var(--red)">Burahin lahat</button></div>` : ''}
+    <p class="mut" style="margin-top:18px">Tandaan: pinakamalakas ang AI sa Tagalog at English; may kaalaman din ito sa Hiligaynon at Cebuano pero posibleng magkamali, lalo na sa lokal na idyoma — i-double check ang mahahalagang detalye (presyo, oras, direksyon).</p>`;
+  $('#tr-from').value = S.trFrom; $('#tr-to').value = S.trTo;
+  $('#back').onclick = () => go('home');
+  $('#tr-from').onchange = e => { S.trFrom = e.target.value; saveS(); };
+  $('#tr-to').onchange = e => { S.trTo = e.target.value; saveS(); };
+  $('#tr-swap').onclick = () => { const f = S.trFrom, t = S.trTo; S.trFrom = t === 'auto' ? 'hil' : t; S.trTo = f === 'auto' ? 'tl' : f; saveS(); renderTranslate(); };
+  const mic = $('#tr-mic');
+  mic.oncontextmenu = e => e.preventDefault();
+  mic.onpointerdown = e => { e.preventDefault(); trStart(); };
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => mic.addEventListener(ev, trStop));
+  $('#tr-go').onclick = trGoText;
+  $('#tr-save')?.addEventListener('click', trSaveNote);
+  $('#tr-clear')?.addEventListener('click', () => confirmBox('Burahin ang buong kasaysayan ng pag-uusap?', () => { TRH = []; saveTrh(); renderTranslate(); }));
+  app.querySelectorAll('.tr-speak').forEach(b => b.onclick = () => { const x = TRH.find(h => h.id === b.dataset.i); if (x) speak(x.translation, x.toCode); });
+}
+async function trStart(){
+  if (TR.active) return;
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return toast('Hindi supported ng browser na ito ang pag-record. Gamitin ang Chrome.');
+  if (!TR.stream) {
+    try { TR.stream = await navigator.mediaDevices.getUserMedia({audio:{channelCount:1, echoCancellation:false, noiseSuppression:true, autoGainControl:true}}); }
+    catch { return toast('Kailangan ng permiso sa mikropono.'); }
+  }
+  const mime = pickMime();
+  const rec = new MediaRecorder(TR.stream, mime ? {mimeType:mime} : {});
+  TR.rec = rec; TR.parts = []; TR.active = true;
+  rec.ondataavailable = e => e.data.size && TR.parts.push(e.data);
+  rec.start();
+  const st = $('#tr-state'); if (st) st.textContent = '🔴 Nakikinig… bitawan kapag tapos ka nang magsalita';
+  $('#tr-mic')?.classList.add('on');
+}
+async function trStop(){
+  if (!TR.active || !TR.rec) return;
+  TR.active = false; $('#tr-mic')?.classList.remove('on');
+  const rec = TR.rec;
+  if (rec.state === 'inactive') { /* nothing recorded */ }
+  else { const done = new Promise(res => rec.onstop = res); rec.stop(); await done; }
+  const blob = new Blob(TR.parts, {type:rec.mimeType || 'audio/webm'});
+  const st = $('#tr-state');
+  if (blob.size < 800) { if (st) st.textContent = 'Hawakan ang button habang may nagsasalita'; return; }
+  if (st) st.textContent = 'Pinoproseso…';
+  await trSendAudio(blob, baseMime(blob.type));
+  if (st) st.textContent = 'Hawakan ang button habang may nagsasalita';
+}
+async function trSendAudio(blob, mime){
+  if (!S.key) { toast('Maglagay muna ng Gemini API key sa Settings.'); return go('settings'); }
+  try {
+    const data = await b64(blob);
+    const {text} = await gemini([{role:'user', parts:[{inlineData:{mimeType:mime, data}}, {text:trPromptAudio(trLangName($('#tr-to')?.value || S.trTo))}]}],
+      {temperature:0.2, maxOutputTokens:2048, responseMimeType:'application/json', responseSchema:TR_SCHEMA});
+    let j; try { j = JSON.parse(text); } catch { j = {original_text:'', translation:text, detected_language:''}; }
+    addTrHist({fromLabel:j.detected_language || trLangName($('#tr-from')?.value || S.trFrom), toCode:$('#tr-to')?.value || S.trTo, original:j.original_text || '', translation:j.translation || text});
+  } catch (e) { toast(e.message, 4500); }
+}
+async function trGoText(){
+  const ta = $('#tr-text'); const t = ta.value.trim(); if (!t) return;
+  if (!S.key) { toast('Maglagay muna ng Gemini API key sa Settings.'); return go('settings'); }
+  const from = $('#tr-from').value, to = $('#tr-to').value;
+  const b = $('#tr-go'); b.disabled = true; b.innerHTML = '<span class="spin"></span> Isinasalin…';
+  try {
+    const {text} = await gemini([{role:'user', parts:[{text:trPromptText(t, from === 'auto' ? 'the given (auto-detect the language)' : trLangName(from), trLangName(to))}]}], {temperature:0.2});
+    addTrHist({fromLabel:from === 'auto' ? 'Awtomatikong tukuyin' : trLangName(from), toCode:to, original:t, translation:text.trim()});
+    ta.value = '';
+  } catch (e) { toast(e.message, 4500); b.disabled = false; b.textContent = 'Isalin'; }
+}
+async function trSaveNote(){
+  const id = uid();
+  const lines = TRH.map(x => `${fmtDate(x.time)} — ${x.fromLabel} → ${trLangName(x.toCode)}\n${x.original ? 'Orig: ' + x.original + '\n' : ''}Salin: ${x.translation}`).join('\n\n');
+  await put('notes', {id, created:Date.now(), title:'Mga isinaling usapan ' + fmtDate(Date.now()), status:'text', text:lines, ctx:'', type:'memo'});
+  toast('Na-save sa Notes'); go('note', id);
 }
 
 /* ---------- note view ---------- */
