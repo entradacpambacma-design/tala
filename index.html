@@ -1,0 +1,666 @@
+<!DOCTYPE html>
+<html lang="fil">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#15171c">
+<title>Tala — AI Note Taker</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<style>
+/* VOICE: calm, practical tool — a reporter's notepad you trust in a meeting
+   IDEA: steno pad with a red record dot; notes read like a clean memo
+   PICTURE: the big record button and live level meter are the picture
+   COLOUR/TYPE: ink on white (charcoal at night), record red accent, highlighter yellow for action items; system sans
+   LAYOUT: one column, phone first, max 760px, sticky top bar */
+:root{color-scheme:light dark;
+  --bg:light-dark(#ffffff,#121317);--ink:light-dark(#15171c,#f1f2f4);--mut:light-dark(#5d6370,#a3a8b3);
+  --card:light-dark(#f4f5f7,#1c1e24);--line:light-dark(#e3e5e9,#2b2e36);--red:light-dark(#d92d27,#ff5a4f);
+  --hi:light-dark(#fff1a8,#4a3f0c);--ok:light-dark(#1d7a46,#5fd39a)}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:clip}
+header{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  padding:calc(env(safe-area-inset-top) + 10px) 16px 10px;display:flex;align-items:center;gap:10px}
+header h1{font-size:20px;margin:0;flex:1;display:flex;align-items:center;gap:8px;cursor:pointer}
+header h1 i{width:12px;height:12px;border-radius:50%;background:var(--red);display:inline-block}
+main{max-width:760px;margin:0 auto;padding:16px 16px calc(env(safe-area-inset-bottom) + 48px)}
+h2{font-size:26px;line-height:1.15;margin:8px 0 12px;text-wrap:balance}
+h3{font-size:17px;margin:22px 0 8px}
+p{margin:6px 0}.mut{color:var(--mut);font-size:14px}
+button,.btn{font:inherit;font-size:16px;min-height:44px;padding:10px 16px;border-radius:12px;border:1px solid var(--line);
+  background:var(--card);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px;text-decoration:none}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+button.pri{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+button.red{background:var(--red);color:#fff;border-color:var(--red)}
+button.ghost{background:transparent}
+button:disabled{opacity:.5;cursor:default}
+input,select,textarea{font:inherit;font-size:16px;width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+textarea{min-height:110px;resize:vertical}
+label{display:block;font-weight:600;font-size:15px;margin:14px 0 6px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.grow{flex:1}
+.card{background:var(--card);border-radius:14px;padding:14px 16px;margin:10px 0}
+.hero{display:grid;place-items:center;gap:14px;padding:28px 0 20px;text-align:center}
+.recbtn{width:132px;height:132px;border-radius:50%;border:8px solid var(--card);background:var(--red);color:#fff;font-size:17px;font-weight:700;
+  box-shadow:0 0 0 2px var(--line),0 10px 30px rgba(217,45,39,.3)}
+.recbtn.on{animation:pulse 1.6s ease-in-out infinite}
+@keyframes pulse{50%{box-shadow:0 0 0 2px var(--line),0 0 0 18px rgba(217,45,39,.12)}}
+@media(prefers-reduced-motion:reduce){.recbtn.on{animation:none}}
+.timer{font-size:44px;font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:.02em}
+.meter{width:min(320px,90%);height:10px;border-radius:5px;background:var(--line);overflow:hidden}
+.meter b{display:block;height:100%;width:0;background:var(--red);transition:width .1s}
+.list a{display:flex;gap:12px;align-items:center;padding:12px 4px;border-bottom:1px solid var(--line);color:inherit;text-decoration:none}
+.list a .t{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip{font-size:13px;padding:2px 9px;border-radius:99px;background:var(--card);border:1px solid var(--line);white-space:nowrap}
+.chip.done{color:var(--ok)}.chip.err{color:var(--red)}.chip.busy{color:var(--mut)}
+ul.pts{padding-left:20px;margin:6px 0}ul.pts li{margin:4px 0}
+.act{background:var(--hi);border-radius:10px;padding:10px 12px;margin:6px 0}
+.act small{display:block;color:var(--mut);font-size:13px}
+.tr p{margin:0 0 12px}.tr .who{font-weight:700}
+.tr .ts{font-variant-numeric:tabular-nums;color:var(--mut);font-size:13px;border:0;background:none;min-height:0;padding:0 6px 0 0;text-decoration:underline}
+.tabs{display:flex;gap:6px;overflow-x:auto;margin:14px 0 4px;border-bottom:1px solid var(--line)}
+.tabs button{border:0;border-radius:10px 10px 0 0;background:none;white-space:nowrap;border-bottom:3px solid transparent}
+.tabs button.on{border-bottom-color:var(--red);font-weight:700}
+.note{white-space:pre-wrap}
+.banner{border-left:4px solid var(--red);background:var(--card);padding:10px 14px;border-radius:8px;margin:10px 0;font-size:15px}
+.toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom) + 20px);transform:translateX(-50%);background:var(--ink);color:var(--bg);
+  padding:10px 16px;border-radius:10px;z-index:9;max-width:90vw;font-size:15px;display:none}
+.spin{width:18px;height:18px;border:3px solid var(--line);border-top-color:var(--red);border-radius:50%;animation:sp 1s linear infinite;display:inline-block}
+@keyframes sp{to{transform:rotate(360deg)}}
+audio{width:100%;margin:8px 0}
+.hidden{display:none!important}
+.switch{display:flex;align-items:center;gap:10px;font-weight:400;margin:12px 0}
+.switch input{width:22px;height:22px}
+</style>
+</head>
+<body>
+<header>
+  <h1 id="home-link"><i></i>Tala</h1>
+  <button class="ghost" id="settings-btn" aria-label="Settings">⚙ Settings</button>
+</header>
+<main id="app"><p class="mut">Naglo-load…</p></main>
+<div class="toast" id="toast"></div>
+<input type="file" id="file-in" accept="audio/*,video/*" class="hidden">
+<input type="file" id="import-in" accept="application/json" class="hidden">
+
+<script>
+{
+/* ---------- helpers ---------- */
+const $ = s => document.querySelector(s);
+const app = $('#app');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const fmtDur = s => { s = Math.max(0, Math.round(s)); const h = Math.floor(s/3600), m = Math.floor(s%3600/60), x = s%60;
+  return (h ? h + ':' + String(m).padStart(2,'0') : m) + ':' + String(x).padStart(2,'0'); };
+const fmtDate = t => new Date(t).toLocaleString('en-PH', {month:'short', day:'numeric', hour:'numeric', minute:'2-digit'});
+const parseTs = t => String(t||'').split(':').map(Number).reduce((a, b) => a*60 + (b||0), 0);
+function toast(msg, ms = 2600){ const t = $('#toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(toast.h); toast.h = setTimeout(() => t.style.display = 'none', ms); }
+
+/* ---------- settings ---------- */
+const DEF = {key:'', model:'gemini-2.5-flash', lang:'same', type:'meeting', auto:true, dictLang:'fil-PH', models:[]};
+let S = {...DEF};
+try { S = {...DEF, ...JSON.parse(localStorage.getItem('tala-settings') || '{}')}; } catch {}
+const saveS = () => { try { localStorage.setItem('tala-settings', JSON.stringify(S)); } catch {} };
+
+/* ---------- IndexedDB ---------- */
+let dbp;
+function db(){
+  return dbp ||= new Promise((res, rej) => {
+    const r = indexedDB.open('tala', 1);
+    r.onupgradeneeded = () => { const d = r.result;
+      d.createObjectStore('notes', {keyPath:'id'}); d.createObjectStore('audio', {keyPath:'id'}); d.createObjectStore('chunks', {keyPath:'k'}); };
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+}
+async function tx(store, mode, fn){
+  const d = await db();
+  return new Promise((res, rej) => { const t = d.transaction(store, mode); const out = fn(t.objectStore(store));
+    t.oncomplete = () => res(out && 'result' in out ? out.result : out); t.onerror = () => rej(t.error); });
+}
+const put = (s, v) => tx(s, 'readwrite', o => o.put(v));
+const get = (s, k) => tx(s, 'readonly', o => o.get(k));
+const del = (s, k) => tx(s, 'readwrite', o => o.delete(k));
+const all = s => tx(s, 'readonly', o => o.getAll());
+const patch = async (id, fn) => { const n = await get('notes', id); if (n) { fn(n); await put('notes', n); } return n; };
+const chunkRange = id => IDBKeyRange.bound(id + ':', id + ':￿');
+
+/* ---------- state ---------- */
+let view = 'home', curId = null, tab = 'notes', search = '';
+let R = null; // active recording / dictation session
+
+async function go(v, id){ view = v; curId = id ?? null; if (v === 'note') tab = 'notes'; await render(); scrollTo(0, 0); }
+$('#home-link').onclick = () => !R && go('home');
+$('#settings-btn').onclick = () => !R && go('settings');
+
+/* ---------- views ---------- */
+async function render(){
+  if (view === 'home') return renderHome();
+  if (view === 'settings') return renderSettings();
+  if (view === 'rec') return renderRec();
+  if (view === 'note') return renderNote();
+}
+
+async function renderHome(){
+  const notes = (await all('notes')).sort((a, b) => b.created - a.created);
+  const q = search.toLowerCase();
+  const shown = notes.filter(n => !q || (n.title + ' ' + JSON.stringify(n.result || '') + (n.text || '')).toLowerCase().includes(q));
+  app.innerHTML = `
+    ${!S.key ? `<div class="banner"><b>Unang hakbang:</b> maglagay ng libreng Gemini API key sa <a href="#" id="to-set">Settings</a> para sa accurate na AI transcript at notes.</div>` : ''}
+    <div class="hero">
+      <button class="recbtn" id="rec-start" aria-label="Simulan ang pag-record">● REC</button>
+      <div class="mut">I-tap para mag-record ng meeting, klase o interview</div>
+      <div class="row" style="justify-content:center">
+        <button id="up-btn">⤒ Mag-upload ng audio</button>
+        <button id="dict-btn">✎ Dictation / I-paste ang text</button>
+      </div>
+    </div>
+    <h3>Mga notes (${notes.length})</h3>
+    ${notes.length > 4 ? `<input id="search" placeholder="Hanapin sa notes…" value="${esc(search)}">` : ''}
+    <div class="list">${shown.map(n => `
+      <a href="#" data-id="${esc(n.id)}">
+        <div class="grow"><div class="t">${esc(n.title || 'Walang pamagat')}</div>
+          <div class="mut">${fmtDate(n.created)}${n.dur ? ' · ' + fmtDur(n.dur) : ''}</div></div>
+        ${chip(n)}
+      </a>`).join('') || `<p class="mut">Wala pang notes. Mag-record ka ng una mo.</p>`}</div>`;
+  $('#to-set')?.addEventListener('click', e => { e.preventDefault(); go('settings'); });
+  $('#rec-start').onclick = startRec;
+  $('#up-btn').onclick = () => $('#file-in').click();
+  $('#dict-btn').onclick = newTextNote;
+  $('#search')?.addEventListener('input', e => { search = e.target.value; clearTimeout(renderHome.h); renderHome.h = setTimeout(async () => { await renderHome(); const s = $('#search'); s.focus(); s.setSelectionRange(s.value.length, s.value.length); }, 250); });
+  app.querySelectorAll('.list a[data-id]').forEach(a => a.onclick = e => { e.preventDefault(); go('note', a.dataset.id); });
+}
+function chip(n){
+  const m = {done:['done','✓ Tapos'], processing:['busy','Pinoproseso…'], error:['err','May error'], recorded:['','Hindi pa naproseso'], text:['','Text']};
+  const [c, l] = m[n.status] || ['', n.status]; return `<span class="chip ${c}">${l}</span>`;
+}
+
+function renderSettings(){
+  const models = S.models.length ? S.models : [S.model];
+  app.innerHTML = `
+    <h2>Settings</h2>
+    <div class="card">
+      <b>Libreng Gemini API key</b>
+      <p class="mut">1) Buksan ang <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> (Google account lang). 2) I-tap ang “Create API key”. 3) Kopyahin at i-paste dito. Naka-save lang ito sa phone mo.</p>
+      <label for="k">API key</label>
+      <div class="row"><input id="k" type="password" autocomplete="off" value="${esc(S.key)}" class="grow" placeholder="AIza…">
+        <button id="k-show" class="ghost">Ipakita</button></div>
+      <div class="row" style="margin-top:8px"><button class="pri" id="k-test">I-save at i-test</button><span id="k-msg" class="mut"></span></div>
+    </div>
+    <label for="model">AI model</label>
+    <select id="model">${models.map(m => `<option ${m === S.model ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>
+    <p class="mut">Mas accurate ang “pro”, pero mas mababa ang libreng limit. Ang “flash” ang pinakamagandang balanse para sa libre.</p>
+    <label for="lang">Wika ng notes (summary, action items)</label>
+    <select id="lang">
+      <option value="same">Pareho sa usapan (Taglish kung Taglish)</option>
+      <option value="en">English</option><option value="fil">Filipino</option></select>
+    <p class="mut">Ang transcript ay laging eksakto sa sinabi; hindi ito isinasalin.</p>
+    <label for="type">Default na uri ng recording</label>
+    <select id="type">${TYPES.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>
+    <label class="switch"><input type="checkbox" id="auto" ${S.auto ? 'checked' : ''}> Awtomatikong gawing notes pagkatapos mag-record</label>
+    <label for="dl">Wika ng live dictation</label>
+    <select id="dl"><option value="fil-PH">Filipino / Tagalog</option><option value="en-US">English (US)</option><option value="en-PH">English (Philippines)</option></select>
+    <h3>Privacy</h3>
+    <p class="mut">Ang audio ay naka-save sa phone mo lamang. Kapag pinroseso, ipinapadala ito sa Google Gemini. Sa <b>libreng tier</b>, maaaring gamitin ng Google ang data para pagbutihin ang serbisyo nila, kaya huwag gamitin sa kumpidensyal na usapan (hal. client data). Para sa ganoon, i-on ang billing sa Google AI Studio (paid tier, hindi ginagamit sa training).</p>
+    <h3>Backup</h3>
+    <div class="row"><button id="exp">I-export ang notes (JSON)</button><button id="imp">I-import</button></div>
+    <p class="mut">Hindi kasama ang audio sa backup.</p>`;
+  $('#lang').value = S.lang; $('#type').value = S.type; $('#dl').value = S.dictLang;
+  const bind = (id, k, f = e => e.target.value) => $(id).onchange = e => { S[k] = f(e); saveS(); toast('Na-save'); };
+  bind('#model', 'model'); bind('#lang', 'lang'); bind('#type', 'type'); bind('#dl', 'dictLang'); bind('#auto', 'auto', e => e.target.checked);
+  $('#k-show').onclick = () => { const k = $('#k'); k.type = k.type === 'password' ? 'text' : 'password'; };
+  $('#k-test').onclick = async () => {
+    S.key = $('#k').value.trim(); saveS(); const m = $('#k-msg'); m.textContent = 'Tine-test…';
+    try { await loadModels(); m.textContent = '✓ Gumagana ang key'; renderSettings(); toast('✓ Gumagana ang key'); }
+    catch (e) { m.textContent = '✗ ' + e.message; }
+  };
+  $('#exp').onclick = async () => { const notes = await all('notes'); download(new Blob([JSON.stringify(notes, null, 1)], {type:'application/json'}), 'tala-backup.json'); };
+  $('#imp').onclick = () => $('#import-in').click();
+}
+const TYPES = [['meeting','Meeting'],['lecture','Lecture / klase'],['interview','Interview'],['memo','Personal memo / ideya']];
+
+async function loadModels(){
+  const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', {headers:{'x-goog-api-key':S.key}});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error?.message || 'HTTP ' + r.status);
+  const ms = (j.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
+    .map(m => m.name.replace('models/', '')).filter(n => /^gemini/.test(n) && !/embedding|image|tts|live|native-audio|robotics|computer/.test(n));
+  // Rank: stable flash first, then pro, then the rest
+  const score = n => (/preview|exp/.test(n) ? 10 : 0) + (/flash-lite/.test(n) ? 3 : /flash/.test(n) ? 0 : /pro/.test(n) ? 1 : 5) - (parseFloat((n.match(/gemini-(\d+(\.\d+)?)/) || [])[1] || 0));
+  S.models = [...new Set(ms)].sort((a, b) => score(a) - score(b));
+  if (S.models.length && !S.models.includes(S.model)) S.model = S.models[0];
+  saveS();
+}
+
+/* ---------- recording ---------- */
+function pickMime(){
+  for (const m of ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/webm'])
+    if (window.MediaRecorder && MediaRecorder.isTypeSupported(m)) return m;
+  return '';
+}
+async function wake(on){
+  try { if (on && 'wakeLock' in navigator) R && (R.lock = await navigator.wakeLock.request('screen')); else R?.lock?.release(); } catch {}
+}
+document.addEventListener('visibilitychange', () => { if (R && !R.paused && document.visibilityState === 'visible') wake(true); });
+
+async function startRec(){
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return toast('Hindi supported ng browser na ito ang pag-record. Gamitin ang Chrome.');
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({audio:{channelCount:1, echoCancellation:false, noiseSuppression:true, autoGainControl:true}}); }
+  catch (e) { return toast('Kailangan ng permiso sa mikropono. (' + e.name + ')', 4000); }
+  const mime = pickMime();
+  const rec = new MediaRecorder(stream, mime ? {mimeType:mime, audioBitsPerSecond:48000} : {});
+  const id = uid();
+  R = {kind:'audio', id, rec, stream, seq:0, parts:[], t0:Date.now(), acc:0, paused:false, type:S.type};
+  try { localStorage.setItem('tala-active', JSON.stringify({id, mime:rec.mimeType || mime, t:Date.now(), type:S.type})); } catch {}
+  rec.ondataavailable = e => { if (!e.data.size) return; R.parts.push(e.data);
+    put('chunks', {k:id + ':' + String(R.seq++).padStart(6, '0'), blob:e.data}).catch(() => {}); };
+  rec.onstop = finishRec;
+  rec.start(5000); // saves a chunk every 5 seconds, so a crash never loses the recording
+  try { const ac = new AudioContext(); const an = ac.createAnalyser(); an.fftSize = 512; ac.createMediaStreamSource(stream).connect(an);
+    R.ac = ac; R.an = an; R.buf = new Uint8Array(an.fftSize); } catch {}
+  wake(true); view = 'rec'; renderRec(); tick();
+}
+const elapsed = () => R ? (R.acc + (R.paused ? 0 : Date.now() - R.t0)) / 1000 : 0;
+function tick(){
+  if (!R || view !== 'rec') return;
+  const t = $('#timer'); if (t) t.textContent = fmtDur(elapsed());
+  if (R.an && !R.paused) { R.an.getByteTimeDomainData(R.buf); let p = 0; for (const v of R.buf) p = Math.max(p, Math.abs(v - 128));
+    const b = $('#meter b'); if (b) b.style.width = Math.min(100, p / 128 * 220) + '%'; }
+  requestAnimationFrame(tick);
+}
+function renderRec(){
+  if (R?.kind === 'dict') return renderDictRec();
+  app.innerHTML = `
+    <div class="hero">
+      <div class="mut" id="rstate">${R.paused ? 'Naka-pause' : 'Nagre-record…'}</div>
+      <div class="timer" id="timer">${fmtDur(elapsed())}</div>
+      <div class="meter" id="meter"><b></b></div>
+      <button class="recbtn ${R.paused ? '' : 'on'}" id="stop">■ STOP</button>
+      <button id="pause">${R.paused ? '▶ Ituloy' : '❚❚ Pause'}</button>
+      <p class="mut">Panatilihing bukas ang screen. Ilapit ang phone sa nagsasalita para mas accurate.</p>
+    </div>
+    <label for="r-ctx">Context (opsyonal, pero nakakatulong sa accuracy)</label>
+    <textarea id="r-ctx" placeholder="Hal. Paksa: Q3 budget review. Mga tao: Gab, Ana, Sir Reyes. Mga termino: OPEX, CAPEX, BIR 2307">${esc(R.ctx || '')}</textarea>`;
+  $('#r-ctx').oninput = e => R.ctx = e.target.value;
+  $('#stop').onclick = () => { $('#stop').disabled = true; if (R.rec.state !== 'inactive') R.rec.stop(); };
+  $('#pause').onclick = () => {
+    if (R.paused) { R.rec.resume(); R.t0 = Date.now(); R.paused = false; wake(true); }
+    else { R.rec.pause(); R.acc += Date.now() - R.t0; R.paused = true; }
+    renderRec();
+  };
+}
+async function finishRec(){
+  const s = R; const dur = elapsed();
+  s.stream.getTracks().forEach(t => t.stop()); s.ac?.close(); wake(false);
+  const blob = new Blob(s.parts, {type:(s.rec.mimeType || 'audio/webm')});
+  const n = {id:s.id, created:Date.now() - dur * 1000, title:'Recording ' + fmtDate(Date.now()), dur, mime:blob.type, status:'recorded', ctx:s.ctx || '', type:s.type, hasAudio:true};
+  await put('audio', {id:s.id, blob}); await put('notes', n);
+  await tx('chunks', 'readwrite', o => o.delete(chunkRange(s.id)));
+  try { localStorage.removeItem('tala-active'); } catch {}
+  R = null; await go('note', n.id);
+  if (S.auto && S.key) processNote(n.id);
+}
+async function recoverCrashed(){
+  let a; try { a = JSON.parse(localStorage.getItem('tala-active') || 'null'); } catch {}
+  if (!a) return;
+  const parts = await tx('chunks', 'readonly', o => o.getAll(chunkRange(a.id)));
+  if (parts.length) {
+    const blob = new Blob(parts.map(p => p.blob), {type:a.mime || 'audio/webm'});
+    await put('audio', {id:a.id, blob});
+    await put('notes', {id:a.id, created:a.t, title:'Na-recover na recording ' + fmtDate(a.t), dur:parts.length * 5, mime:blob.type, status:'recorded', ctx:'', type:a.type || S.type, hasAudio:true});
+    await tx('chunks', 'readwrite', o => o.delete(chunkRange(a.id)));
+    toast('May na-recover na recording na naputol.', 4000);
+  }
+  try { localStorage.removeItem('tala-active'); } catch {}
+}
+
+/* ---------- upload ---------- */
+$('#file-in').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  const id = uid(); const dur = await audioDuration(f);
+  await put('audio', {id, blob:f});
+  await put('notes', {id, created:Date.now(), title:f.name.replace(/\.[^.]+$/, ''), dur, mime:f.type, status:'recorded', ctx:'', type:S.type, hasAudio:true});
+  go('note', id);
+};
+function audioDuration(blob){
+  return new Promise(res => { const a = new Audio(); a.preload = 'metadata'; const u = URL.createObjectURL(blob);
+    a.onloadedmetadata = () => { URL.revokeObjectURL(u); res(isFinite(a.duration) ? a.duration : 0); }; a.onerror = () => res(0); a.src = u; });
+}
+$('#import-in').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  try { const arr = JSON.parse(await f.text()); let c = 0;
+    for (const n of arr) if (n && n.id) { n.hasAudio = !!(await get('audio', n.id)); if (n.status === 'processing') n.status = 'recorded'; await put('notes', n); c++; }
+    toast(c + ' notes na-import'); go('home'); } catch (err) { toast('Hindi ma-import: ' + err.message); }
+};
+
+/* ---------- dictation / text notes ---------- */
+async function newTextNote(){
+  const id = uid();
+  await put('notes', {id, created:Date.now(), title:'Text note ' + fmtDate(Date.now()), status:'text', text:'', ctx:'', type:S.type});
+  go('note', id);
+}
+function startDictation(n){
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) return toast('Walang live dictation sa browser na ito. Gamitin ang Chrome sa Android, o ang mic ng keyboard mo.', 4500);
+  const r = new SR(); r.lang = S.dictLang; r.continuous = true; r.interimResults = true;
+  R = {kind:'dict', id:n.id, sr:r, text:n.text || '', interim:'', on:true};
+  r.onresult = e => { let fin = '', int = '';
+    for (let i = e.resultIndex; i < e.results.length; i++) { const t = e.results[i][0].transcript; e.results[i].isFinal ? fin += t : int += t; }
+    if (fin) R.text = (R.text + ' ' + fin.trim()).trim(); R.interim = int; const el = $('#dtext'); if (el) el.textContent = R.text + (int ? ' ' + int : ''); };
+  r.onend = () => { if (R?.on) try { r.start(); } catch {} };
+  r.onerror = e => { if (e.error === 'not-allowed') { R.on = false; toast('Kailangan ng permiso sa mikropono.'); } };
+  r.start(); wake(true); view = 'rec'; renderRec();
+}
+function renderDictRec(){
+  app.innerHTML = `<div class="hero"><div class="mut">Nakikinig… (${esc(S.dictLang)})</div>
+    <button class="recbtn on" id="dstop">■ STOP</button></div>
+    <div class="card note" id="dtext">${esc(R.text)}</div>
+    <p class="mut">Live dictation: libre at walang key, pero mas mababa ang accuracy kaysa sa “REC + AI”, at walang audio na nase-save.</p>`;
+  $('#dstop').onclick = async () => { R.on = false; R.sr.stop(); wake(false);
+    const n = await get('notes', R.id); n.text = R.text; await put('notes', n); R = null; go('note', n.id); };
+}
+
+/* ---------- Gemini ---------- */
+const API = 'https://generativelanguage.googleapis.com';
+async function gemini(contents, cfg = {}){
+  const r = await fetch(`${API}/v1beta/models/${encodeURIComponent(S.model)}:generateContent`, {
+    method:'POST', headers:{'Content-Type':'application/json', 'x-goog-api-key':S.key}, body:JSON.stringify({contents, generationConfig:cfg})});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(friendly(r.status, j.error?.message)); e.status = r.status; e.raw = j.error?.message || ''; throw e; }
+  const c = j.candidates?.[0];
+  const text = (c?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('');
+  if (!text) throw new Error('Walang sagot ang AI (' + (c?.finishReason || j.promptFeedback?.blockReason || 'unknown') + ').');
+  return {text, finish:c.finishReason};
+}
+function friendly(status, msg = ''){
+  if (status === 429) return 'Naabot ang libreng limit ng model na ito. Maghintay ng ilang minuto, o pumili ng ibang model sa Settings. (' + msg.slice(0, 120) + ')';
+  if (status === 400 && /api key/i.test(msg)) return 'Mali ang API key. I-check sa Settings.';
+  if (status === 403) return 'Walang access ang API key (403). Gumawa ng bagong key sa aistudio.google.com.';
+  if (status === 404) return 'Hindi mahanap ang model "' + S.model + '". Pindutin ang “I-save at i-test” sa Settings para ma-refresh ang listahan.';
+  if (status >= 500) return 'May problema sa Gemini server (' + status + '). Subukan ulit mamaya.';
+  return msg || 'HTTP ' + status;
+}
+const b64 = blob => new Promise((res, rej) => { const f = new FileReader(); f.onload = () => res(String(f.result).split(',')[1]); f.onerror = () => rej(f.error); f.readAsDataURL(blob); });
+const baseMime = m => (m || 'audio/webm').split(';')[0];
+
+function uploadFile(blob, mime, onProg){
+  return new Promise(async (res, rej) => {
+    try {
+      const s = await fetch(`${API}/upload/v1beta/files`, {method:'POST', headers:{'x-goog-api-key':S.key, 'X-Goog-Upload-Protocol':'resumable',
+        'X-Goog-Upload-Command':'start', 'X-Goog-Upload-Header-Content-Length':String(blob.size), 'X-Goog-Upload-Header-Content-Type':mime, 'Content-Type':'application/json'},
+        body:JSON.stringify({file:{display_name:'tala-' + Date.now()}})});
+      const url = s.headers.get('x-goog-upload-url');
+      if (!s.ok || !url) { const j = await s.json().catch(() => ({})); return rej(new Error(friendly(s.status, j.error?.message || 'Upload start failed'))); }
+      const x = new XMLHttpRequest(); x.open('POST', url);
+      x.setRequestHeader('X-Goog-Upload-Offset', '0'); x.setRequestHeader('X-Goog-Upload-Command', 'upload, finalize');
+      x.upload.onprogress = e => e.lengthComputable && onProg(e.loaded / e.total);
+      x.onerror = () => rej(new Error('Naputol ang upload. I-check ang internet.'));
+      x.onload = async () => {
+        let f; try { f = JSON.parse(x.responseText).file; } catch {}
+        if (x.status >= 300 || !f) return rej(new Error('Upload failed (' + x.status + ')'));
+        for (let i = 0; i < 90 && f.state === 'PROCESSING'; i++) { await new Promise(r => setTimeout(r, 2000));
+          f = await (await fetch(`${API}/v1beta/${f.name}`, {headers:{'x-goog-api-key':S.key}})).json(); }
+        f.state === 'FAILED' ? rej(new Error('Hindi naproseso ng Google ang audio file.')) : res(f.uri);
+      };
+      x.send(blob);
+    } catch (e) { rej(new Error('Upload error: ' + e.message)); }
+  });
+}
+async function toWav(blob){ // fallback: 16 kHz mono WAV, the format every model accepts
+  const ac = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(1, 16000, 16000);
+  const buf = await ac.decodeAudioData(await blob.arrayBuffer());
+  const off = new OfflineAudioContext(1, Math.ceil(buf.duration * 16000), 16000);
+  const src = off.createBufferSource(); src.buffer = buf; src.connect(off.destination); src.start();
+  const d = (await off.startRendering()).getChannelData(0);
+  const v = new DataView(new ArrayBuffer(44 + d.length * 2)); const w = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  w(0, 'RIFF'); v.setUint32(4, 36 + d.length * 2, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 16000, true); v.setUint32(28, 32000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, d.length * 2, true);
+  for (let i = 0; i < d.length; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, d[i])) * 0x7fff, true);
+  return new Blob([v], {type:'audio/wav'});
+}
+
+const SCHEMA = {type:'OBJECT', properties:{
+  transcript:{type:'ARRAY', items:{type:'OBJECT', properties:{t:{type:'STRING'}, speaker:{type:'STRING'}, text:{type:'STRING'}}, required:['speaker','text'], propertyOrdering:['t','speaker','text']}},
+  title:{type:'STRING'}, summary:{type:'STRING'},
+  key_points:{type:'ARRAY', items:{type:'STRING'}},
+  decisions:{type:'ARRAY', items:{type:'STRING'}},
+  action_items:{type:'ARRAY', items:{type:'OBJECT', properties:{task:{type:'STRING'}, owner:{type:'STRING'}, due:{type:'STRING'}}, required:['task'], propertyOrdering:['task','owner','due']}},
+  open_questions:{type:'ARRAY', items:{type:'STRING'}}},
+  required:['transcript','title','summary','key_points','decisions','action_items','open_questions'],
+  propertyOrdering:['transcript','title','summary','key_points','decisions','action_items','open_questions']};
+
+const TYPE_HINT = {
+  meeting:'This is a MEETING. Key points = main topics discussed with the important figures. Capture every decision and every commitment as an action item (who, what, deadline).',
+  lecture:'This is a LECTURE / CLASS. Key points = concepts, definitions, formulas, examples and anything the speaker stresses as important or likely in an exam. Decisions can be empty; action items = assignments, readings, deadlines.',
+  interview:'This is an INTERVIEW. Key points = each important question and the substance of the answer. Action items = follow-ups mentioned.',
+  memo:'This is a PERSONAL VOICE MEMO / idea dump of one speaker. Key points = the ideas organised clearly. Action items = to-dos mentioned.'};
+const LANG = {same:'the same language the speakers mostly used (if they spoke Taglish, write natural Taglish)', en:'clear professional English', fil:'malinaw na Filipino (Tagalog)'};
+
+function buildPrompt(n, fromText){
+  return `You are a meticulous professional transcriber and note taker for Filipino speakers (Tagalog, English, Taglish and other Philippine languages).
+
+STEP 1 — TRANSCRIPT. ${fromText
+  ? 'The transcript below came from speech recognition. Clean it: fix obvious recognition errors only when you are sure from context, add punctuation, split into paragraphs/turns. Keep the original language. Use speaker "Speaker" unless speakers are obvious. Leave "t" empty.'
+  : 'Transcribe the ENTIRE audio from start to finish, verbatim, in the exact language spoken. Keep Taglish code-switching exactly as said; do NOT translate. Drop only meaningless fillers (uh, ah, ’yung… repeated). Start a new turn whenever the speaker changes. Identify speakers by voice and label them consistently as "Speaker 1", "Speaker 2"… — use a real name only when it is clearly stated in the audio or in the context. Put the turn start time in "t" as m:ss or h:mm:ss. Write [hindi malinaw] for words you cannot hear clearly — never guess or invent content. Do not skip or summarise any part of the transcript.'}
+Numbers, peso amounts, percentages, dates, names and technical terms must be exactly as said; use the context below for correct spelling.
+
+STEP 2 — NOTES, based ONLY on the transcript (no outside facts, no assumptions):
+- title: short and specific (max 8 words).
+- summary: 3–6 sentences, the main outcome first.
+- key_points, decisions, action_items (task, owner = person responsible or "" if not stated, due = deadline as said or ""), open_questions (unresolved issues). Use empty arrays when there are none.
+${TYPE_HINT[n.type] || TYPE_HINT.meeting}
+Write title, summary, key points, decisions, action items and questions in ${LANG[S.lang] || LANG.same}.
+
+CONTEXT FROM THE USER (topic, names, terms): ${n.ctx?.trim() || 'none given'}`
+  + (fromText ? `\n\nTRANSCRIPT:\n"""\n${n.text}\n"""` : '');
+}
+
+const busy = new Set();
+async function processNote(id){
+  if (busy.has(id)) return;
+  if (!S.key) { toast('Maglagay muna ng Gemini API key sa Settings.'); return go('settings'); }
+  busy.add(id);
+  let n = await get('notes', id); const prev = n.status;
+  const setProg = msg => { n.prog = msg; const el = $('#prog'); if (el && curId === id) el.textContent = msg; };
+  n.status = 'processing'; n.error = ''; await put('notes', n); if (curId === id) renderNote();
+  let lock; try { lock = await navigator.wakeLock?.request('screen'); } catch {}
+  try {
+    const fromText = !n.hasAudio;
+    const parts = [];
+    if (!fromText) {
+      let blob = (await get('audio', id)).blob, mime = baseMime(blob.type || n.mime);
+      const send = async (b, m) => {
+        if (b.size < 14e6) { setProg('Inihahanda ang audio…'); return {inlineData:{mimeType:m, data:await b64(b)}}; }
+        setProg('Ina-upload ang audio… 0%');
+        return {fileData:{mimeType:m, fileUri:await uploadFile(b, m, p => setProg('Ina-upload ang audio… ' + Math.round(p * 100) + '%'))}};
+      };
+      parts.push(await send(blob, mime));
+      parts.push({text:buildPrompt(n, false)});
+      setProg('Tina-transcribe at sinusulat ang notes… (mga 1–3 minuto bawat 30 minutong audio)');
+      let out;
+      try { out = await gemini([{role:'user', parts}], genCfg()); }
+      catch (e) {
+        if (!(e.status === 400 && /mime|format|unsupported|audio|invalid/i.test(e.raw))) throw e;
+        setProg('Kino-convert ang audio sa WAV at uulitin…');
+        const wav = await toWav(blob); parts[0] = await send(wav, 'audio/wav');
+        setProg('Tina-transcribe at sinusulat ang notes…');
+        out = await gemini([{role:'user', parts}], genCfg());
+      }
+      n.result = parseResult(out);
+    } else {
+      if (!n.text?.trim()) throw new Error('Walang text na ipoproseso.');
+      setProg('Sinusulat ang notes…');
+      n.result = parseResult(await gemini([{role:'user', parts:[{text:buildPrompt(n, true)}]}], genCfg()));
+    }
+    if (n.result.title && /^(Recording|Text note|Na-recover)/.test(n.title)) n.title = n.result.title;
+    n.status = 'done'; n.model = S.model; toast('✓ Tapos na ang notes');
+  } catch (e) {
+    n.status = 'error'; n.error = e.message || String(e);
+    if (prev === 'text') n.status = 'text';
+    toast('May error — tingnan ang detalye.', 3500);
+  } finally {
+    busy.delete(id); delete n.prog; lock?.release?.();
+    const fresh = await get('notes', id); if (fresh?.title && fresh.title !== n.title && !/^(Recording|Text note|Na-recover)/.test(fresh.title)) n.title = fresh.title;
+    await put('notes', n); if (view === 'note' && curId === id) renderNote(); else if (view === 'home') renderHome();
+  }
+}
+const genCfg = () => ({temperature:0.2, maxOutputTokens:65536, responseMimeType:'application/json', responseSchema:SCHEMA});
+function parseResult({text, finish}){
+  let j; try { j = JSON.parse(text); }
+  catch { // output cut off (very long audio): keep the transcript turns that are complete
+    const m = text.match(/\{\s*"t"[\s\S]*?\}(?=\s*,|\s*\])/g) || [];
+    j = {transcript:m.map(s => { try { return JSON.parse(s); } catch { return null; } }).filter(Boolean), title:'', summary:'⚠ Naputol ang sagot ng AI dahil masyadong mahaba ang audio. Kumpleto lang ang transcript hanggang sa huling bahagi nito. Subukang hatiin ang recording.', key_points:[], decisions:[], action_items:[], open_questions:[]};
+    if (!j.transcript.length) throw new Error('Hindi mabasa ang sagot ng AI' + (finish === 'MAX_TOKENS' ? ' (masyadong mahaba ang audio — hatiin sa mas maiikling recording).' : '.'));
+  }
+  for (const k of ['transcript','key_points','decisions','action_items','open_questions']) j[k] ||= [];
+  return j;
+}
+
+/* ---------- note view ---------- */
+let audioUrl = null;
+async function renderNote(){
+  const n = await get('notes', curId); if (!n) return go('home');
+  if (audioUrl) { URL.revokeObjectURL(audioUrl); audioUrl = null; }
+  const a = n.hasAudio ? await get('audio', n.id) : null;
+  if (a) audioUrl = URL.createObjectURL(a.blob);
+  const r = n.result, proc = n.status === 'processing';
+  app.innerHTML = `
+    <button class="ghost" id="back">← Lahat ng notes</button>
+    <h2 id="ttl" contenteditable="true" spellcheck="false">${esc(n.title)}</h2>
+    <p class="mut">${fmtDate(n.created)}${n.dur ? ' · ' + fmtDur(n.dur) : ''}${n.model ? ' · ' + esc(n.model) : ''}</p>
+    ${a ? `<audio id="au" controls src="${audioUrl}"></audio>` : ''}
+    ${proc ? `<div class="card row"><span class="spin"></span><span id="prog" class="grow">${esc(n.prog || 'Pinoproseso…')}</span></div>
+      <p class="mut">Huwag isara ang app habang pinoproseso.</p>` : ''}
+    ${n.error ? `<div class="banner"><b>Error:</b> ${esc(n.error)}</div>` : ''}
+    ${!n.hasAudio && !proc ? textEditor(n) : ''}
+    ${!proc && (!r || n.error) ? prepBox(n) : ''}
+    ${r && !proc ? resultView(n) : ''}
+    <div class="row" style="margin-top:26px">
+      ${r && !proc ? `<button id="redo">↻ Iproseso ulit</button>` : ''}
+      ${a ? `<button id="dl-audio">⤓ I-download ang audio</button>` : ''}
+      <button id="delete" class="ghost" style="color:var(--red)">Burahin</button>
+    </div>`;
+  $('#back').onclick = () => go('home');
+  $('#ttl').onblur = e => { const t = e.target.textContent.trim(); if (t) patch(n.id, x => x.title = t); };
+  $('#delete').onclick = () => confirmBox('Burahin ang note na ito pati ang audio?', async () => { await del('notes', n.id); await del('audio', n.id); go('home'); });
+  $('#dl-audio')?.addEventListener('click', () => download(a.blob, safe(n.title) + extOf(a.blob.type)));
+  $('#redo')?.addEventListener('click', () => patch(n.id, x => x.result = null).then(renderNote));
+  bindPrep(n); bindText(n); bindResult(n);
+}
+const safe = s => String(s).replace(/[^\w\- ]+/g, '').trim().slice(0, 60) || 'tala';
+const extOf = t => /mp4|aac|m4a/.test(t) ? '.m4a' : /ogg/.test(t) ? '.ogg' : /wav/.test(t) ? '.wav' : /mpeg|mp3/.test(t) ? '.mp3' : '.webm';
+
+function textEditor(n){
+  return `<label for="txt">Text (i-type, i-paste, o i-dictate)</label>
+    <textarea id="txt" style="min-height:180px" placeholder="I-paste dito ang transcript o notes mo…">${esc(n.text || '')}</textarea>
+    <div class="row" style="margin-top:8px"><button id="dict">🎙 Live dictation</button><span class="mut">Libre, walang key (Chrome)</span></div>`;
+}
+function bindText(n){
+  $('#txt')?.addEventListener('input', e => { const v = e.target.value; clearTimeout(bindText.h); bindText.h = setTimeout(() => patch(n.id, x => x.text = v), 400); });
+  $('#dict')?.addEventListener('click', () => startDictation(n));
+}
+function prepBox(n){
+  return `<div class="card">
+    <b>Gawing notes gamit ang AI</b>
+    <label for="p-type">Uri</label>
+    <select id="p-type">${TYPES.map(([v, l]) => `<option value="${v}" ${v === (n.type || S.type) ? 'selected' : ''}>${l}</option>`).join('')}</select>
+    <label for="p-ctx">Context: paksa, pangalan ng mga tao, mga termino</label>
+    <textarea id="p-ctx" placeholder="Hal. Mga tao: Gab (CPA), Ana (HR). Paksa: payroll at 13th month. Termino: SSS, PhilHealth, Pag-IBIG">${esc(n.ctx || '')}</textarea>
+    <p class="mut">Mas tama ang spelling ng pangalan at termino kapag nakalista rito.</p>
+    <button class="red" id="process" style="width:100%;margin-top:8px">✦ Gawing notes</button></div>`;
+}
+function bindPrep(n){
+  const b = $('#process'); if (!b) return;
+  b.onclick = async () => { clearTimeout(bindText.h); const ty = $('#p-type').value, cx = $('#p-ctx').value, tx = $('#txt')?.value;
+    await patch(n.id, x => { x.type = ty; x.ctx = cx; if (tx != null) x.text = tx; }); processNote(n.id); };
+}
+
+function resultView(n){
+  const r = n.result;
+  const L = (arr) => arr.length ? `<ul class="pts">${arr.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '<p class="mut">Wala</p>';
+  const speakers = [...new Set(r.transcript.map(t => t.speaker).filter(Boolean))];
+  return `
+    <div class="tabs" role="tablist">
+      ${[['notes','Notes'],['transcript','Transcript'],['ask','Magtanong']].map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? 'on' : ''}">${l}</button>`).join('')}
+    </div>
+    <section class="${tab === 'notes' ? '' : 'hidden'}">
+      <h3>Buod</h3><p class="note">${esc(r.summary)}</p>
+      <h3>Mga action item</h3>
+      ${r.action_items.length ? r.action_items.map(x => `<div class="act">☐ ${esc(x.task)}<small>${[x.owner && 'Sino: ' + esc(x.owner), x.due && 'Kailan: ' + esc(x.due)].filter(Boolean).join(' · ') || '&nbsp;'}</small></div>`).join('') : '<p class="mut">Wala</p>'}
+      <h3>Mga key point</h3>${L(r.key_points)}
+      ${r.decisions.length ? `<h3>Mga desisyon</h3>${L(r.decisions)}` : ''}
+      ${r.open_questions.length ? `<h3>Mga bukas na tanong</h3>${L(r.open_questions)}` : ''}
+      <div class="row" style="margin-top:18px"><button class="pri" id="copy">⧉ Kopyahin ang notes</button>
+        ${navigator.share ? '<button id="share">↗ I-share</button>' : ''}<button id="dl-md">⤓ I-download (.md)</button></div>
+    </section>
+    <section class="${tab === 'transcript' ? '' : 'hidden'}">
+      ${speakers.length > 0 && speakers.length <= 12 ? `<details class="card"><summary>Palitan ang pangalan ng mga speaker</summary>
+        ${speakers.map((s, i) => `<label for="sp${i}">${esc(s)}</label><input id="sp${i}" data-sp="${esc(s)}" value="${esc(s)}">`).join('')}
+        <button id="sp-save" style="margin-top:10px">I-save ang mga pangalan</button></details>` : ''}
+      <div class="tr">${r.transcript.map(t => `<p>${t.t && audioUrl ? `<button class="ts" data-t="${esc(t.t)}">${esc(t.t)}</button>` : t.t ? `<span class="mut">${esc(t.t)} </span>` : ''}<span class="who">${esc(t.speaker)}:</span> ${esc(t.text)}</p>`).join('') || '<p class="mut">Walang transcript.</p>'}</div>
+      <button id="copy-tr">⧉ Kopyahin ang transcript</button>
+    </section>
+    <section class="${tab === 'ask' ? '' : 'hidden'}">
+      <p class="mut">Magtanong tungkol sa usapang ito. Hal. “Magkano ang napagkasunduang budget?” o “Ano ang sinabi ni Ana tungkol sa deadline?”</p>
+      <textarea id="q" style="min-height:70px" placeholder="Tanong mo…"></textarea>
+      <button class="pri" id="ask" style="margin-top:8px">Itanong</button>
+      <div id="ans">${(n.qa || []).slice().reverse().map(x => `<div class="card"><b>${esc(x.q)}</b><p class="note">${esc(x.a)}</p></div>`).join('')}</div>
+    </section>`;
+}
+function bindResult(n){
+  if (!n.result) return;
+  app.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { tab = b.dataset.tab; renderNote(); });
+  $('#copy')?.addEventListener('click', () => copy(toMd(n, false)));
+  $('#copy-tr')?.addEventListener('click', () => copy(n.result.transcript.map(t => `${t.t ? '[' + t.t + '] ' : ''}${t.speaker}: ${t.text}`).join('\n\n')));
+  $('#share')?.addEventListener('click', () => navigator.share({title:n.title, text:toMd(n, false)}).catch(() => {}));
+  $('#dl-md')?.addEventListener('click', () => download(new Blob([toMd(n, true)], {type:'text/markdown'}), safe(n.title) + '.md'));
+  app.querySelectorAll('.ts').forEach(b => b.onclick = () => { const au = $('#au'); au.currentTime = parseTs(b.dataset.t); au.play().catch(() => {}); });
+  $('#sp-save')?.addEventListener('click', async () => {
+    const map = {}; app.querySelectorAll('[data-sp]').forEach(i => { if (i.value.trim() && i.value.trim() !== i.dataset.sp) map[i.dataset.sp] = i.value.trim(); });
+    n.result.transcript.forEach(t => { if (map[t.speaker]) t.speaker = map[t.speaker]; });
+    n.result.action_items.forEach(a => { if (map[a.owner]) a.owner = map[a.owner]; });
+    await patch(n.id, x => x.result = n.result); toast('Na-save ang mga pangalan'); renderNote();
+  });
+  $('#ask')?.addEventListener('click', async () => {
+    const q = $('#q').value.trim(); if (!q) return; const b = $('#ask'); b.disabled = true; b.innerHTML = '<span class="spin"></span> Nag-iisip…';
+    try {
+      const tr = n.result.transcript.map(t => `${t.t ? '[' + t.t + '] ' : ''}${t.speaker}: ${t.text}`).join('\n');
+      const {text} = await gemini([{role:'user', parts:[{text:`Answer the question using ONLY this transcript. If the answer is not in it, say so. Quote short phrases and give timestamps when available. Reply in the same language as the question, concisely, plain text (no markdown).\n\nTRANSCRIPT:\n"""\n${tr}\n"""\n\nQUESTION: ${q}`}]}], {temperature:0.2});
+      await patch(n.id, x => (x.qa ||= []).push({q, a:text.trim()})); renderNote();
+    } catch (e) { toast(e.message, 5000); b.disabled = false; b.textContent = 'Itanong'; }
+  });
+}
+function toMd(n, withTr){
+  const r = n.result, li = a => a.map(x => '- ' + x).join('\n');
+  let s = `# ${n.title}\n${fmtDate(n.created)}${n.dur ? ' · ' + fmtDur(n.dur) : ''}\n\n## Buod\n${r.summary}\n\n## Action items\n`
+    + (r.action_items.map(a => `- [ ] ${a.task}${a.owner ? ' — ' + a.owner : ''}${a.due ? ' (' + a.due + ')' : ''}`).join('\n') || '- Wala')
+    + `\n\n## Key points\n${li(r.key_points) || '- Wala'}`
+    + (r.decisions.length ? `\n\n## Mga desisyon\n${li(r.decisions)}` : '')
+    + (r.open_questions.length ? `\n\n## Mga bukas na tanong\n${li(r.open_questions)}` : '');
+  if (withTr) s += `\n\n## Transcript\n` + r.transcript.map(t => `**${t.t ? '[' + t.t + '] ' : ''}${t.speaker}:** ${t.text}`).join('\n\n');
+  return s + '\n';
+}
+async function copy(t){ try { await navigator.clipboard.writeText(t); toast('Nakopya ✓'); } catch { toast('Hindi makopya — i-long-press at piliin ang text.'); } }
+function download(blob, name){ const u = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = u; a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 5000); }
+function confirmBox(msg, yes){
+  const d = document.createElement('div'); d.className = 'banner';
+  d.innerHTML = `<p>${esc(msg)}</p><div class="row"><button class="red" data-y>Oo, burahin</button><button data-n>Huwag</button></div>`;
+  app.prepend(d); scrollTo(0, 0);
+  d.querySelector('[data-y]').onclick = () => { d.remove(); yes(); }; d.querySelector('[data-n]').onclick = () => d.remove();
+}
+
+/* ---------- start ---------- */
+(async () => {
+  try {
+    await recoverCrashed();
+    for (const n of await all('notes')) if (n.status === 'processing') { n.status = n.hasAudio ? 'recorded' : 'text'; n.error = 'Naputol ang pagproseso (naisara ang app). Pindutin ulit ang “Gawing notes”.'; await put('notes', n); }
+    navigator.storage?.persist?.();
+  } catch (e) { console.warn(e); }
+  render();
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+})();
+}
+</script>
+</body>
+</html>
