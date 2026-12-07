@@ -387,8 +387,21 @@ function friendly(status, msg = ''){
   if (status === 400 && /api key/i.test(msg)) return 'Mali ang API key. I-check sa Settings.';
   if (status === 403) return 'Walang access ang API key (403). Gumawa ng bagong key sa aistudio.google.com.';
   if (status === 404) return 'Hindi mahanap ang model "' + S.model + '". Pindutin ang “I-save at i-test” sa Settings para ma-refresh ang listahan.';
-  if (status >= 500) return 'May problema sa Gemini server (' + status + '). Subukan ulit mamaya.';
+  if (status >= 500) return 'Busy/overload ang Gemini server (' + status + '). Awtomatiko na itong inulit ng app ng ilang beses pero patuloy pa ring busy. Subukan ulit mamaya, o pumili ng ibang model sa Settings.';
   return msg || 'HTTP ' + status;
+}
+// Retries only on transient server-side errors (500–599). Does not retry on quota limits (429) or bad input (400),
+// since those will not fix themselves by waiting a few seconds.
+async function geminiRetry(contents, cfg, onRetry){
+  const delays = [4000, 12000, 30000];
+  for (let i = 0; ; i++) {
+    try { return await gemini(contents, cfg); }
+    catch (e) {
+      if (!(e.status >= 500 && e.status < 600) || i >= delays.length) throw e;
+      onRetry?.(i + 1, delays.length + 1, delays[i]);
+      await new Promise(r => setTimeout(r, delays[i]));
+    }
+  }
 }
 const b64 = blob => new Promise((res, rej) => { const f = new FileReader(); f.onload = () => res(String(f.result).split(',')[1]); f.onerror = () => rej(f.error); f.readAsDataURL(blob); });
 const baseMime = m => (m || 'audio/webm').split(';')[0];
@@ -416,17 +429,28 @@ function uploadFile(blob, mime, onProg){
     } catch (e) { rej(new Error('Upload error: ' + e.message)); }
   });
 }
-async function toWav(blob){ // fallback: 16 kHz mono WAV, the format every model accepts
-  const ac = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(1, 16000, 16000);
-  const buf = await ac.decodeAudioData(await blob.arrayBuffer());
-  const off = new OfflineAudioContext(1, Math.ceil(buf.duration * 16000), 16000);
-  const src = off.createBufferSource(); src.buffer = buf; src.connect(off.destination); src.start();
-  const d = (await off.startRendering()).getChannelData(0);
+function encodeWav(d){ // d: Float32Array of mono samples at 16 kHz -> WAV Blob
   const v = new DataView(new ArrayBuffer(44 + d.length * 2)); const w = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
   w(0, 'RIFF'); v.setUint32(4, 36 + d.length * 2, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
   v.setUint32(24, 16000, true); v.setUint32(28, 32000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, d.length * 2, true);
   for (let i = 0; i < d.length; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, d[i])) * 0x7fff, true);
   return new Blob([v], {type:'audio/wav'});
+}
+async function decodeAudio(blob){ // -> AudioBuffer (any sample rate/channels, as originally recorded)
+  const ac = new (window.AudioContext || window.webkitAudioContext)();
+  try { return await ac.decodeAudioData(await blob.arrayBuffer()); } finally { ac.close(); }
+}
+async function toWav(blob){ // fallback: 16 kHz mono WAV, the format every model accepts
+  const buf = await decodeAudio(blob);
+  const off = new OfflineAudioContext(1, Math.ceil(buf.duration * 16000), 16000);
+  const src = off.createBufferSource(); src.buffer = buf; src.connect(off.destination); src.start();
+  return encodeWav((await off.startRendering()).getChannelData(0));
+}
+async function wavSlice(buf, startSec, endSec){ // -> 16 kHz mono WAV Blob of buf[startSec, endSec)
+  const len = Math.max(1, Math.ceil((endSec - startSec) * 16000));
+  const off = new OfflineAudioContext(1, len, 16000);
+  const src = off.createBufferSource(); src.buffer = buf; src.connect(off.destination); src.start(0, startSec, endSec - startSec);
+  return encodeWav((await off.startRendering()).getChannelData(0));
 }
 
 const SCHEMA = {type:'OBJECT', properties:{
@@ -465,6 +489,66 @@ CONTEXT FROM THE USER (topic, names, terms): ${n.ctx?.trim() || 'none given'}`
   + (fromText ? `\n\nTRANSCRIPT:\n"""\n${n.text}\n"""` : '');
 }
 
+// ---- long-audio path: split into chunks so each Gemini request stays small and reliable ----
+const CHUNK_SECONDS = 720; // 12 minutes per chunk
+const CHUNK_THRESHOLD = 22 * 60; // only chunk audio longer than ~22 minutes
+const CHUNK_SCHEMA = {type:'OBJECT', properties:{
+  transcript:{type:'ARRAY', items:{type:'OBJECT', properties:{t:{type:'STRING'}, speaker:{type:'STRING'}, text:{type:'STRING'}}, required:['speaker','text'], propertyOrdering:['t','speaker','text']}}},
+  required:['transcript'], propertyOrdering:['transcript']};
+function buildChunkPrompt(ctx, known){
+  return `Transcribe this short audio segment (one part of a longer recording) verbatim, in the exact language spoken (Tagalog, English, Taglish or other Philippine languages). Do NOT translate; keep code-switching exactly as said. Drop only meaningless repeated fillers. Start a new turn whenever the speaker changes.
+Label speakers consistently as "Speaker 1", "Speaker 2"…${known.length ? ' Speakers already identified earlier in this same recording: ' + known.join(', ') + '. Reuse the SAME label for the same voice; only introduce a new "Speaker N" if this is genuinely a new voice.' : ''}
+Put each turn's start time in "t" as m:ss, measured from the START OF THIS SEGMENT (0:00), not the full recording. Write [hindi malinaw] for words you truly cannot make out — never invent content. Do not skip or summarise any part of this segment, even if it seems to cut off mid-sentence (it continues in the next segment).
+CONTEXT (topic, names, terms): ${ctx?.trim() || 'none given'}`;
+}
+const NOTES_SCHEMA = {type:'OBJECT', properties:{
+  title:{type:'STRING'}, summary:{type:'STRING'}, key_points:{type:'ARRAY', items:{type:'STRING'}}, decisions:{type:'ARRAY', items:{type:'STRING'}},
+  action_items:{type:'ARRAY', items:{type:'OBJECT', properties:{task:{type:'STRING'}, owner:{type:'STRING'}, due:{type:'STRING'}}, required:['task'], propertyOrdering:['task','owner','due']}},
+  open_questions:{type:'ARRAY', items:{type:'STRING'}}},
+  required:['title','summary','key_points','decisions','action_items','open_questions'],
+  propertyOrdering:['title','summary','key_points','decisions','action_items','open_questions']};
+function buildNotesOnlyPrompt(n, transcriptText){
+  return `You are a meticulous note taker for Filipino speakers (Tagalog, English, Taglish and other Philippine languages). Below is a complete, already-correct transcript of a recording. Write notes based ONLY on it (no outside facts, no assumptions):
+- title: short and specific (max 8 words).
+- summary: 3–6 sentences, the main outcome first.
+- key_points, decisions, action_items (task, owner = person responsible or "" if not stated, due = deadline as said or ""), open_questions (unresolved issues). Use empty arrays when there are none.
+${TYPE_HINT[n.type] || TYPE_HINT.meeting}
+Write title, summary, key points, decisions, action items and questions in ${LANG[S.lang] || LANG.same}.
+
+CONTEXT FROM THE USER (topic, names, terms): ${n.ctx?.trim() || 'none given'}
+
+TRANSCRIPT:\n"""\n${transcriptText}\n"""`;
+}
+async function processLongAudio(n, blob, setProg){
+  const buf = await decodeAudio(blob);
+  const total = buf.duration;
+  const bounds = []; for (let t = 0; t < total; t += CHUNK_SECONDS) bounds.push([t, Math.min(total, t + CHUNK_SECONDS)]);
+  let allT = [], known = [];
+  for (let i = 0; i < bounds.length; i++) {
+    const [s0, e0] = bounds[i];
+    setProg(`Tina-transcribe ang bahagi ${i + 1}/${bounds.length} (${fmtDur(s0)}–${fmtDur(e0)})…`);
+    const wav = await wavSlice(buf, s0, e0);
+    const data = await b64(wav);
+    const out = await geminiRetry([{role:'user', parts:[{inlineData:{mimeType:'audio/wav', data}}, {text:buildChunkPrompt(n.ctx, known)}]}],
+      {temperature:0.2, maxOutputTokens:65536, responseMimeType:'application/json', responseSchema:CHUNK_SCHEMA},
+      (a, m, d) => setProg(`Busy ang Gemini server, susubukan ulit (bahagi ${i + 1}/${bounds.length}, subok ${a}/${m}) sa loob ng ${Math.round(d / 1000)}s…`));
+    let cj; try { cj = JSON.parse(out.text); } catch { cj = {transcript:[]}; }
+    for (const t of (cj.transcript || [])) {
+      const abs = fmtDur(parseTs(t.t || '0:00') + s0);
+      allT.push({t:abs, speaker:t.speaker || 'Speaker 1', text:t.text || ''});
+      if (t.speaker && !known.includes(t.speaker)) known.push(t.speaker);
+    }
+  }
+  setProg('Sinusulat ang buod at notes mula sa buong transcript…');
+  const transcriptText = allT.map(t => `[${t.t}] ${t.speaker}: ${t.text}`).join('\n');
+  const out2 = await geminiRetry([{role:'user', parts:[{text:buildNotesOnlyPrompt(n, transcriptText)}]}],
+    {temperature:0.2, maxOutputTokens:65536, responseMimeType:'application/json', responseSchema:NOTES_SCHEMA},
+    (a, m, d) => setProg(`Busy ang Gemini server, susubukan ulit (notes, subok ${a}/${m}) sa loob ng ${Math.round(d / 1000)}s…`));
+  let nj; try { nj = JSON.parse(out2.text); } catch { nj = {title:'', summary:'⚠ Hindi nabuo ang buod, pero kumpleto ang transcript sa ibaba.', key_points:[], decisions:[], action_items:[], open_questions:[]}; }
+  for (const k of ['key_points', 'decisions', 'action_items', 'open_questions']) nj[k] ||= [];
+  return {...nj, transcript:allT};
+}
+
 const busy = new Set();
 async function processNote(id){
   if (busy.has(id)) return;
@@ -479,28 +563,35 @@ async function processNote(id){
     const parts = [];
     if (!fromText) {
       let blob = (await get('audio', id)).blob, mime = baseMime(blob.type || n.mime);
-      const send = async (b, m) => {
-        if (b.size < 14e6) { setProg('Inihahanda ang audio…'); return {inlineData:{mimeType:m, data:await b64(b)}}; }
-        setProg('Ina-upload ang audio… 0%');
-        return {fileData:{mimeType:m, fileUri:await uploadFile(b, m, p => setProg('Ina-upload ang audio… ' + Math.round(p * 100) + '%'))}};
-      };
-      parts.push(await send(blob, mime));
-      parts.push({text:buildPrompt(n, false)});
-      setProg('Tina-transcribe at sinusulat ang notes… (mga 1–3 minuto bawat 30 minutong audio)');
-      let out;
-      try { out = await gemini([{role:'user', parts}], genCfg()); }
-      catch (e) {
-        if (!(e.status === 400 && /mime|format|unsupported|audio|invalid/i.test(e.raw))) throw e;
-        setProg('Kino-convert ang audio sa WAV at uulitin…');
-        const wav = await toWav(blob); parts[0] = await send(wav, 'audio/wav');
-        setProg('Tina-transcribe at sinusulat ang notes…');
-        out = await gemini([{role:'user', parts}], genCfg());
+      if ((n.dur || 0) > CHUNK_THRESHOLD) {
+        // Long recording: split into ~12-minute pieces so each request is small and reliable, then one final notes pass.
+        n.result = await processLongAudio(n, blob, setProg);
+      } else {
+        const send = async (b, m) => {
+          if (b.size < 14e6) { setProg('Inihahanda ang audio…'); return {inlineData:{mimeType:m, data:await b64(b)}}; }
+          setProg('Ina-upload ang audio… 0%');
+          return {fileData:{mimeType:m, fileUri:await uploadFile(b, m, p => setProg('Ina-upload ang audio… ' + Math.round(p * 100) + '%'))}};
+        };
+        const onRetry = (a, m, d) => setProg(`Busy ang Gemini server, susubukan ulit (${a}/${m}) sa loob ng ${Math.round(d / 1000)}s…`);
+        parts.push(await send(blob, mime));
+        parts.push({text:buildPrompt(n, false)});
+        setProg('Tina-transcribe at sinusulat ang notes… (mga 1–3 minuto bawat 30 minutong audio)');
+        let out;
+        try { out = await geminiRetry([{role:'user', parts}], genCfg(), onRetry); }
+        catch (e) {
+          if (!(e.status === 400 && /mime|format|unsupported|audio|invalid/i.test(e.raw))) throw e;
+          setProg('Kino-convert ang audio sa WAV at uulitin…');
+          const wav = await toWav(blob); parts[0] = await send(wav, 'audio/wav');
+          setProg('Tina-transcribe at sinusulat ang notes…');
+          out = await geminiRetry([{role:'user', parts}], genCfg(), onRetry);
+        }
+        n.result = parseResult(out);
       }
-      n.result = parseResult(out);
     } else {
       if (!n.text?.trim()) throw new Error('Walang text na ipoproseso.');
       setProg('Sinusulat ang notes…');
-      n.result = parseResult(await gemini([{role:'user', parts:[{text:buildPrompt(n, true)}]}], genCfg()));
+      n.result = parseResult(await geminiRetry([{role:'user', parts:[{text:buildPrompt(n, true)}]}], genCfg(),
+        (a, m, d) => setProg(`Busy ang Gemini server, susubukan ulit (${a}/${m}) sa loob ng ${Math.round(d / 1000)}s…`)));
     }
     if (n.result.title && /^(Recording|Text note|Na-recover)/.test(n.title)) n.title = n.result.title;
     n.status = 'done'; n.model = S.model; toast('✓ Tapos na ang notes');
@@ -625,7 +716,7 @@ async function trSendAudio(blob, mime){
   if (!S.key) { toast('Maglagay muna ng Gemini API key sa Settings.'); return go('settings'); }
   try {
     const data = await b64(blob);
-    const {text} = await gemini([{role:'user', parts:[{inlineData:{mimeType:mime, data}}, {text:trPromptAudio(trLangName($('#tr-to')?.value || S.trTo))}]}],
+    const {text} = await geminiRetry([{role:'user', parts:[{inlineData:{mimeType:mime, data}}, {text:trPromptAudio(trLangName($('#tr-to')?.value || S.trTo))}]}],
       {temperature:0.2, maxOutputTokens:2048, responseMimeType:'application/json', responseSchema:TR_SCHEMA});
     let j; try { j = JSON.parse(text); } catch { j = {original_text:'', translation:text, detected_language:''}; }
     addTrHist({fromLabel:j.detected_language || trLangName($('#tr-from')?.value || S.trFrom), toCode:$('#tr-to')?.value || S.trTo, original:j.original_text || '', translation:j.translation || text});
@@ -637,7 +728,7 @@ async function trGoText(){
   const from = $('#tr-from').value, to = $('#tr-to').value;
   const b = $('#tr-go'); b.disabled = true; b.innerHTML = '<span class="spin"></span> Isinasalin…';
   try {
-    const {text} = await gemini([{role:'user', parts:[{text:trPromptText(t, from === 'auto' ? 'the given (auto-detect the language)' : trLangName(from), trLangName(to))}]}], {temperature:0.2});
+    const {text} = await geminiRetry([{role:'user', parts:[{text:trPromptText(t, from === 'auto' ? 'the given (auto-detect the language)' : trLangName(from), trLangName(to))}]}], {temperature:0.2});
     addTrHist({fromLabel:from === 'auto' ? 'Awtomatikong tukuyin' : trLangName(from), toCode:to, original:t, translation:text.trim()});
     ta.value = '';
   } catch (e) { toast(e.message, 4500); b.disabled = false; b.textContent = 'Isalin'; }
@@ -758,7 +849,7 @@ function bindResult(n){
     const q = $('#q').value.trim(); if (!q) return; const b = $('#ask'); b.disabled = true; b.innerHTML = '<span class="spin"></span> Nag-iisip…';
     try {
       const tr = n.result.transcript.map(t => `${t.t ? '[' + t.t + '] ' : ''}${t.speaker}: ${t.text}`).join('\n');
-      const {text} = await gemini([{role:'user', parts:[{text:`Answer the question using ONLY this transcript. If the answer is not in it, say so. Quote short phrases and give timestamps when available. Reply in the same language as the question, concisely, plain text (no markdown).\n\nTRANSCRIPT:\n"""\n${tr}\n"""\n\nQUESTION: ${q}`}]}], {temperature:0.2});
+      const {text} = await geminiRetry([{role:'user', parts:[{text:`Answer the question using ONLY this transcript. If the answer is not in it, say so. Quote short phrases and give timestamps when available. Reply in the same language as the question, concisely, plain text (no markdown).\n\nTRANSCRIPT:\n"""\n${tr}\n"""\n\nQUESTION: ${q}`}]}], {temperature:0.2});
       await patch(n.id, x => (x.qa ||= []).push({q, a:text.trim()})); renderNote();
     } catch (e) { toast(e.message, 5000); b.disabled = false; b.textContent = 'Itanong'; }
   });
